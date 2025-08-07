@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Meteor-Dodge</title>
+<style>
+  html,body{margin:0;background:#0b0f1a;color:#ddd;font-family:system-ui,Segoe UI,Roboto,Arial}
+  #wrap{display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px}
+  canvas{background:radial-gradient(120% 120% at 50% 0%, #0f1830 0%, #090c18 60%, #070a13 100%);
+         border:2px solid #24324a;border-radius:10px;touch-action:none}
+  .hud{display:flex;gap:16px;justify-content:center;align-items:center;font-weight:600}
+  .btns{display:none;gap:8px}
+  .btn{padding:12px 16px;border:1px solid #2a3a58;border-radius:8px;background:#10182b;color:#cfe3ff}
+  @media (max-width:600px){ .btns{display:flex} }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div class="hud">
+    <div>Score: <span id="score">0</span></div>
+    <div>Best: <span id="best">0</span></div>
+  </div>
+  <canvas id="game" width="420" height="680"></canvas>
+  <div class="btns">
+    <button class="btn" id="left">◀︎ Links</button>
+    <button class="btn" id="restart">⟲ Neu</button>
+    <button class="btn" id="right">Rechts ▶︎</button>
+  </div>
+  <div style="opacity:.8;font-size:.9rem;max-width:560px;text-align:center">
+    Steuerung: Pfeiltasten / A & D. Auf Handy: Buttons. <br>
+    Space/Tippen = Neustart, wenn Game Over.
+  </div>
+</div>
+
+<script>
+(() => {
+  const c = document.getElementById("game");
+  const ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+
+  // Game state
+  let running = false, over = false, t = 0, score = 0, best = +localStorage.meteorBest||0;
+  const scoreEl = document.getElementById("score");
+  const bestEl  = document.getElementById("best"); bestEl.textContent = best;
+
+  // Player
+  const player = { x: W/2, y: H-70, r: 16, vx: 0, speed: 5 };
+
+  // Meteors
+  let meteors = [];
+  function spawnMeteor() {
+    const r = 10 + Math.random()*18;
+    meteors.push({
+      x: r + Math.random()*(W-2*r),
+      y: -r - 20,
+      r,
+      vy: 1.5 + difficulty()*1.8 + Math.random()*1.2
+    });
+  }
+
+  function difficulty(){ // grows over time
+    return Math.min(5, 0.0015 * t); 
+  }
+
+  // Input
+  const keys = {left:false, right:false};
+  addEventListener("keydown", e=>{
+    if (e.code==="ArrowLeft"||e.code==="KeyA") keys.left = true;
+    if (e.code==="ArrowRight"||e.code==="KeyD") keys.right = true;
+    if (e.code==="Space"){ if (over) start(); }
+  });
+  addEventListener("keyup", e=>{
+    if (e.code==="ArrowLeft"||e.code==="KeyA") keys.left = false;
+    if (e.code==="ArrowRight"||e.code==="KeyD") keys.right = false;
+  });
+
+  // Mobile buttons
+  document.getElementById("left").onmousedown = ()=>keys.left=true;
+  document.getElementById("left").onmouseup   = ()=>keys.left=false;
+  document.getElementById("right").onmousedown= ()=>keys.right=true;
+  document.getElementById("right").onmouseup  = ()=>keys.right=false;
+  document.getElementById("restart").onclick  = ()=>start();
+  // Touch end fallback
+  ["left","right"].forEach(id=>{
+    document.getElementById(id).addEventListener("touchstart", e=>{e.preventDefault(); keys[id==="left"?"left":"right"]=true;});
+    document.getElementById(id).addEventListener("touchend",   e=>{e.preventDefault(); keys.left=false; keys.right=false;});
+  });
+  c.addEventListener("click", ()=>{ if (over) start(); });
+
+  function reset(){
+    t = 0; score = 0; meteors = []; over=false; running=true;
+    player.x = W/2; player.vx = 0;
+  }
+
+  function start(){ reset(); loop(performance.now()); }
+
+  function circle(x,y,r, fill){
+    const path = new Path2D();
+    path.arc(x,y,r,0,Math.PI*2);
+    if (fill){ ctx.fillStyle = fill; ctx.fill(path); } else { ctx.stroke(path); }
+  }
+
+  function drawShip(p){
+    // simple triangle ship with glow
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.shadowBlur = 12; ctx.shadowColor = "#69f";
+    ctx.fillStyle = "#bcdfff";
+    ctx.beginPath();
+    ctx.moveTo(0,-p.r-4); ctx.lineTo(p.r, p.r); ctx.lineTo(-p.r, p.r); ctx.closePath();
+    ctx.fill();
+    // cockpit
+    circle(0, -p.r/2, 4, "#e0f2ff");
+    ctx.restore();
+  }
+
+  function drawMeteor(m){
+    const g = ctx.createRadialGradient(m.x-4,m.y-6,2, m.x,m.y,m.r+6);
+    g.addColorStop(0, "#fff2");
+    g.addColorStop(0.4, "#c96");
+    g.addColorStop(1, "#62341f");
+    ctx.fillStyle = g; circle(m.x, m.y, m.r, g);
+    // cracks
+    ctx.strokeStyle = "#0006"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(m.x-3, m.y-2); ctx.lineTo(m.x-6, m.y+4);
+    ctx.moveTo(m.x+2, m.y+1); ctx.lineTo(m.x+7, m.y-5);
+    ctx.stroke();
+  }
+
+  function collide(a,b){
+    const dx=a.x-b.x, dy=a.y-b.y;
+    return dx*dx+dy*dy < (a.r+b.r)*(a.r+b.r);
+  }
+
+  function gameOver(){
+    over = true; running=false;
+    best = Math.max(best, Math.floor(score));
+    localStorage.meteorBest = best;
+    bestEl.textContent = best;
+    // flash
+    ctx.fillStyle = "#fff2"; ctx.fillRect(0,0,W,H);
+    drawOverlay("GAME OVER", "Space/Tap: Neustart");
+  }
+
+  function drawOverlay(title, subtitle){
+    ctx.save();
+    ctx.fillStyle = "#0007"; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = "#eef";
+    ctx.font = "bold 40px system-ui,Segoe UI,Roboto";
+    ctx.textAlign = "center";
+    ctx.fillText(title, W/2, H/2 - 10);
+    ctx.font = "16px system-ui,Segoe UI,Roboto";
+    ctx.fillStyle = "#cfe3ff";
+    ctx.fillText(subtitle, W/2, H/2 + 22);
+    ctx.restore();
+  }
+
+  let last = 0;
+  function loop(now){
+    if (!running) return;
+    const dt = Math.min(32, now - last); // ms clamp
+    last = now; t += dt;
+
+    // logic
+    player.vx = (keys.right?1:0) - (keys.left?1:0);
+    player.x += player.vx * player.speed * (1 + difficulty()*0.4);
+    player.x = Math.max(player.r+6, Math.min(W - player.r-6, player.x));
+
+    // spawn meteors
+    const spawnEvery = 750 - Math.min(500, t*0.2); // faster over time
+    if (t % spawnEvery < dt) spawnMeteor();
+
+    // move meteors
+    meteors.forEach(m => m.y += m.vy);
+    meteors = meteors.filter(m => m.y < H + m.r);
+
+    // collisions
+    for (const m of meteors){
+      if (collide(player, m)){ gameOver(); break; }
+    }
+
+    // score
+    score += dt/20 * (1 + difficulty()*0.5);
+    scoreEl.textContent = Math.floor(score);
+
+    // render
+    ctx.clearRect(0,0,W,H);
+    // stars
+    ctx.fillStyle = "#ffffff10";
+    for (let i=0;i<40;i++){
+      const y = (i*17 + (t*0.08)) % H;
+      const x = (i*53 % W);
+      ctx.fillRect(x, y, 2, 2);
+    }
+    drawShip(player);
+    meteors.forEach(drawMeteor);
+
+    if (!over) requestAnimationFrame(loop);
+  }
+
+  // Intro
+  ctx.fillStyle = "#0b0f1a"; ctx.fillRect(0,0,W,H);
+  drawOverlay("Meteor-Dodge", "Pfeile/A,D bewegen • Space/Tap: Start");
+  // Auto-start on first key/tap
+  function firstStart(){ start(); removeEventListener("keydown", firstStart); c.removeEventListener("click", firstStart); }
+  addEventListener("keydown", firstStart);
+  c.addEventListener("click", firstStart);
+})();
+</script>
+</body>
+</html>
